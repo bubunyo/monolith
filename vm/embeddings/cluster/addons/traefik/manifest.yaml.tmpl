@@ -1,0 +1,22 @@
+# Merged into k3s's bundled Traefik chart by its helm-controller.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    deployment:
+      replicas: 1
+    ingressClass:
+      enabled: true
+      isDefaultClass: true
+    ports:
+      web:
+        exposedPort: {{.Options.http}}
+      websecure:
+        exposedPort: {{.Options.https}}
+    ingressRoute:
+      dashboard:
+        enabled: {{.Options.dashboard}}
+        entryPoints: [web]

@@ -1,0 +1,15 @@
+name: traefik
+description: Ingress controller on localhost (http and https ports), the default IngressClass
+maintainer: Traefik Labs (bundled with k3s)
+kind: k3s
+k3s: traefik
+aliases: [ingress]
+options:
+  http: {default: "80", type: port}
+  https: {default: "443", type: port}
+  dashboard: {default: "false", type: bool}
+wait:
+  - deployment: kube-system/traefik
+note: >-
+  Traefik serves {{url "http" .Options.http}} and {{url "https" .Options.https}} (self-signed certificate).
+  An Ingress with host app.localhost answers on {{url "http" .Options.http "app"}}.

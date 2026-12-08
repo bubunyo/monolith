@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -183,13 +184,20 @@ func setAddon(name string, enable bool, opts map[string]string) error {
 	if !enable && a.Confirm != "" && vm.AddonEnabled(cfg, a) && !flagForce && !confirm(a.Confirm+" Disable "+a.Name+"?") {
 		return fmt.Errorf("cancelled")
 	}
+	wasOn, oldPorts := vm.AddonEnabled(cfg, a), a.Ports(cfg)
 	changed, err := vm.SetAddon(&cfg, a, enable, opts)
 	if err != nil {
 		return err
 	}
 	verb := "enabled"
-	if !enable {
+	switch {
+	case !enable:
 		verb = "disabled"
+	case wasOn && len(changed) > 0:
+		verb = "updated"
+	}
+	if enable {
+		warnPorts(a, a.Ports(cfg), oldPorts, wasOn)
 	}
 	if len(changed) == 0 {
 		fmt.Printf("%s is already %s in cluster %q.\n", a.Name, verb, flagName)
@@ -210,7 +218,47 @@ func setAddon(name string, enable bool, opts map[string]string) error {
 	if len(changed) > 0 {
 		fmt.Printf("%s %s in cluster %q.\n", strings.Join(changed, ", "), verb, flagName)
 	}
+	if enable {
+		printNotes(cfg, []vm.Addon{a})
+	}
 	return nil
+}
+
+// warnPorts warns about the addon's newly used localhost ports that won't
+// bind now: the forward keeps retrying, but the addon isn't reachable there
+// until the port is free.
+func warnPorts(a vm.Addon, ports, old map[string]int, wasOn bool) {
+	for _, name := range sortedNames(ports) {
+		p := ports[name]
+		if wasOn && old[name] == p {
+			continue
+		}
+		if err := vm.CheckLocalPort(p); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: localhost:%d (%s %s) is taken (%v); it won't answer there until it's free. Pick another port with --set %s=PORT.\n", p, a.Name, name, err, name)
+		}
+	}
+}
+
+func sortedNames(m map[string]int) []string {
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// printNotes prints what the enabled addons among addons have to say, e.g.
+// where they answer.
+func printNotes(cfg vm.VMConfig, addons []vm.Addon) {
+	for _, a := range addons {
+		if !vm.AddonEnabled(cfg, a) {
+			continue
+		}
+		if note, err := a.RenderNote(cfg); err == nil && note != "" {
+			fmt.Println(note)
+		}
+	}
 }
 
 // applyAddons renders the running cluster's addons, has the guest apply

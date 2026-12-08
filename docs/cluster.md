@@ -71,7 +71,7 @@ The forwards follow the services within a second. A port that another cluster
 or Docker host already holds isn't forwarded; `cluster list` shows it with a
 `!` (e.g. `8080!`) until it frees up. ClusterIP services stay inside the
 cluster; use `kubectl port-forward` for those. Ports below 1024 work without
-sudo. Traefik is disabled.
+sudo. For routing by hostname on one port, enable [Ingress](#ingress-traefik).
 
 ## Loading images
 
@@ -147,6 +147,7 @@ monolith cluster addons                       # what's available and what's on
 monolith cluster addons disable metrics-server
 monolith cluster addons enable metrics-server
 monolith cluster start --addons local-path    # enable at start (saved)
+monolith cluster addons enable traefik --set http=8088 --set https=8443   # options are saved
 ```
 
 | Addon | On by default | |
@@ -154,13 +155,37 @@ monolith cluster start --addons local-path    # enable at start (saved)
 | `metrics-server` | yes | Resource metrics for `kubectl top` and autoscaling. |
 | `local-path` | yes | Dynamic PersistentVolumes on the cluster's data disk; the default StorageClass. Also answers to `storage-provisioner` and `default-storageclass`. |
 | `servicelb` | yes | Serves LoadBalancer services on the node, which monolith forwards to localhost. |
+| `traefik` | no | Ingress controller on localhost, see [Ingress](#ingress-traefik). Also answers to `ingress`. Options: `http` (80), `https` (443), `dashboard` (false). |
 
-These three ship with k3s; turning one off frees its memory. On a running
+These ship with k3s; turning one off frees its memory. On a running
 cluster a change applies at once: k3s restarts (the API is away for a few
 seconds; pods keep running) and the command waits until the addon is up or
 gone. On a stopped cluster the change is saved and `addons list` shows it as
 `(pending)` until the next `start`. Paused clusters refuse changes, and
-clusters created before addon support need recreating.
+clusters created before addon support need recreating. `enable` with only
+`--set` changes a running addon's options in place.
+
+### Ingress (Traefik)
+
+```bash
+monolith cluster addons enable ingress        # Traefik on localhost:80 and :443
+kubectl create deployment web --image=nginx:alpine
+kubectl expose deployment web --port=80
+kubectl create ingress web --rule='web.localhost/*=web:80'
+curl http://web.localhost
+```
+
+Traefik is the default IngressClass, so plain `Ingress` objects work, and so
+do Traefik's own `IngressRoute` and `Middleware`. Browsers and curl send any
+`*.localhost` name to 127.0.0.1, so hostnames need no DNS setup. HTTPS uses
+Traefik's self-signed certificate until you give an Ingress a TLS secret.
+
+Its ports are forwarded like any LoadBalancer service, so they must be free
+on the Mac: if another cluster or a local web server holds 80, `enable` warns
+and `cluster list` shows `80!`. Pick other ports with
+`--set http=8088 --set https=8443` (then `http://web.localhost:8088`); on a
+running cluster that changes them without a restart. `--set dashboard=true`
+serves Traefik's dashboard on the http port at `/dashboard/`.
 
 ## What's inside
 

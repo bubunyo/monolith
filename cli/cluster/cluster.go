@@ -244,7 +244,10 @@ func start(cmd *cobra.Command) error {
 		return err
 	}
 	if vm.AddonsSupported(cfg) {
-		return applyAddons(cfg)
+		if err := applyAddons(cfg); err != nil {
+			return err
+		}
+		printNotes(cfg, vm.Addons())
 	}
 	return nil
 }
