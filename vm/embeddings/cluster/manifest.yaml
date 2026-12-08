@@ -15,3 +15,6 @@ files:
   - src: cluster/usr/local/bin/cluster-load
     dst: usr/local/bin/cluster-load
     mode: "0755"
+  - src: cluster/usr/local/bin/cluster-addons
+    dst: usr/local/bin/cluster-addons
+    mode: "0755"

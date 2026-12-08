@@ -1,0 +1,72 @@
+package cluster
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/bubunyo/monolith/vm"
+)
+
+func writeAddonCluster(t *testing.T, name string, layout int) {
+	t.Helper()
+	cfg := vm.DefaultConfig()
+	cfg.Image = vm.ImageCluster
+	cfg.GuestLayout = layout
+	require.NoError(t, vm.WriteConfig(name, cfg))
+	old := flagName
+	flagName = name
+	t.Cleanup(func() { flagName = old })
+}
+
+func TestSetAddonOnStoppedClusterIsPending(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeAddonCluster(t, "c", vm.GuestLayout)
+	require.NoError(t, vm.WriteAppliedAddons("c", vm.VMConfig{}))
+
+	require.NoError(t, setAddon("metrics-server", false, nil))
+	cfg, err := vm.ReadConfig("c")
+	require.NoError(t, err)
+	a, _ := vm.LookupAddon("metrics-server")
+	require.False(t, vm.AddonEnabled(cfg, a))
+	require.Equal(t, "disabled (pending)", addonStatus(cfg, a, vm.AppliedAddons("c")))
+
+	require.NoError(t, setAddon("metrics-server", true, nil))
+	cfg, _ = vm.ReadConfig("c")
+	require.Equal(t, "enabled", addonStatus(cfg, a, vm.AppliedAddons("c")))
+}
+
+func TestSetAddonRefusals(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeAddonCluster(t, "old", vm.GuestLayoutImageLoad)
+	require.ErrorContains(t, setAddon("metrics-server", false, nil), "before addon support")
+
+	writeAddonCluster(t, "paused", vm.GuestLayout)
+	require.NoError(t, vm.WriteState("paused", os.Getpid(), "", vm.StatusPaused))
+	require.ErrorContains(t, setAddon("metrics-server", false, nil), "resume it first")
+
+	writeAddonCluster(t, "c", vm.GuestLayout)
+	require.ErrorContains(t, setAddon("no-such-addon", true, nil), "no addon")
+	require.ErrorContains(t, setAddon("metrics-server", true, map[string]string{"x": "1"}), "no option")
+}
+
+func TestParseSet(t *testing.T) {
+	opts, err := parseSet([]string{"port=5001", "alias=a=b"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"port": "5001", "alias": "a=b"}, opts)
+	_, err = parseSet([]string{"port"})
+	require.Error(t, err)
+}
+
+func TestStartConfigAddons(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := startConfig(startCommand(t, "new-cluster", "--addons", "storage-provisioner"))
+	require.NoError(t, err)
+	a, _ := vm.LookupAddon("local-path")
+	require.True(t, cfg.ClusterAddons["local-path"].Enabled, "aliases resolve to the addon")
+	require.True(t, vm.AddonEnabled(cfg, a))
+
+	_, err = startConfig(startCommand(t, "new-cluster", "--addons", "nope"))
+	require.ErrorContains(t, err, "no addon")
+}

@@ -1,0 +1,7 @@
+name: servicelb
+description: Serves LoadBalancer services on the node, which monolith forwards to localhost
+maintainer: Rancher (bundled with k3s)
+kind: k3s
+k3s: servicelb
+default: true
+confirm: Without servicelb, LoadBalancer services get no address and aren't forwarded to localhost.

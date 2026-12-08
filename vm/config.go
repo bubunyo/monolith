@@ -27,6 +27,10 @@ type VMConfig struct {
 	Rosetta       bool   `json:"rosetta,omitempty"`        // docker and cluster images: run x86-64 binaries with Rosetta
 	DataDiskSize  int64  `json:"data_disk_size,omitempty"` // docker image only: data disk bytes (--disk; default DefaultDataDiskSize)
 
+	// ClusterAddons is the cluster image's addon state by name; addons not
+	// in it have their catalog default.
+	ClusterAddons map[string]AddonConfig `json:"cluster_addons,omitempty"`
+
 	// Sandbox makes a docker image VM a repo sandbox (`monolith sandbox`).
 	Sandbox *SandboxConfig `json:"sandbox,omitempty"`
 	// Container makes the VM a container (`monolith container`).
