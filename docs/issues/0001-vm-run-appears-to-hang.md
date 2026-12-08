@@ -236,6 +236,6 @@ So `vz.NewFileHandleSerialPortAttachment` always returned a nil attachment with 
 
 ### Fix
 
-monolith moved to upstream `github.com/Code-Hex/vz/v4` (pinned to an untagged master commit, the only upstream code with vmnet support). That required rewriting named-network sharing around launchd Mach services; see AGENTS.md § Named Networks. With v4, `MONOLITH_TEST_CONSOLE_OUTPUT=1 go test -run TestConsoleLogTee` passes (prompt seen after ~2.5 KB).
+monolith moved to upstream `github.com/Code-Hex/vz/v4` (first pinned to an untagged master commit, the only upstream code with vmnet support at the time; now the v4.0.0 release). That required rewriting named-network sharing around launchd Mach services; see AGENTS.md § Named Networks. With v4, `MONOLITH_TEST_CONSOLE_OUTPUT=1 go test -run TestConsoleLogTee` passes (prompt seen after ~2.5 KB).
 
 The other follow-ups in §8 (defaulting `--log-console`, a `vm console-log` command, retrying `runPtyReader`) are still open. `runPtyReader` has since been replaced by `console_bus.go`.
