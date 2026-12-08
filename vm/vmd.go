@@ -229,6 +229,13 @@ func RunDaemon(name string, restore bool, consoleLogPath string) error {
 	if err != nil {
 		return errors.Wrap(err, "vz.NewFileHandleSerialPortAttachment")
 	}
+	// Releases vz's dup of ptm. Still in use if the VM hasn't stopped yet
+	// (e.g. exit on SIGTERM); process exit frees it then.
+	defer func() {
+		if err := portAttachment.Close(); err != nil && !errors.Is(err, vz.ErrSerialPortAttachmentInUse) {
+			logger.Warn("close serial attachment: %v", err)
+		}
+	}()
 	serialConfig, err := vz.NewVirtioConsoleDeviceSerialPortConfiguration(portAttachment)
 	if err != nil {
 		return errors.Wrap(err, "vz.NewVirtioConsoleDeviceSerialPortConfiguration")

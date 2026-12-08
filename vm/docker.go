@@ -23,8 +23,8 @@ import (
 // docker engine, ssh.sock to the internal sshd for containerd), and a
 // localhost forward for every port a container publishes. All of it relays
 // to the guest through the user-mode network. (vsock would avoid the
-// network, but vz's vsock connections can't half-close, which
-// `docker run -i` needs to deliver stdin EOF.)
+// network, but vz's vsock connections couldn't half-close before v4.0.0,
+// which `docker run -i` needs to deliver stdin EOF.)
 type dockerServices struct {
 	name      string
 	user      *mnet.UserNetwork
