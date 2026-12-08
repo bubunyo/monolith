@@ -62,6 +62,18 @@ func VMLoadSockPath(name string) (string, error) {
 	return monolith.CachePath("vms", name, "load.sock")
 }
 
+// VMAddonsDir returns the directory shared read-only into a cluster VM with
+// its rendered addons (k3s config and manifests).
+func VMAddonsDir(name string) (string, error) {
+	return monolith.CachePath("vms", name, "addons")
+}
+
+// VMAddonsSockPath returns the host socket relayed to a cluster VM's addon
+// sync service.
+func VMAddonsSockPath(name string) (string, error) {
+	return monolith.CachePath("vms", name, "addons.sock")
+}
+
 // VMSSHSockPath returns the host socket relayed to a containerd engine VM's
 // internal sshd (use with ssh -o ProxyCommand="nc -U <path>").
 func VMSSHSockPath(name string) (string, error) {

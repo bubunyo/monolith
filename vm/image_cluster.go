@@ -100,17 +100,31 @@ func (clusterImage) Prepare(name string, log io.Writer) (*BootSpec, error) {
 		}
 	}
 
+	shares := []Share{
+		{Tag: k3sShareTag, HostPath: k3sDir, ReadOnly: true},
+		{Tag: kubeShareTag, HostPath: kubeDir},
+	}
+	// Older disks don't mount it, and a new device would keep a paused
+	// cluster's saved state from restoring.
+	if AddonsSupported(cfg) {
+		if err := RenderAddons(name, cfg); err != nil {
+			return nil, fmt.Errorf("rendering addons: %w", err)
+		}
+		addonsDir, err := VMAddonsDir(name)
+		if err != nil {
+			return nil, err
+		}
+		shares = append(shares, Share{Tag: addonsShareTag, HostPath: addonsDir, ReadOnly: true})
+	}
+
 	return &BootSpec{
 		KernelPath:   kernel.KernelPath,
 		InitrdPath:   kernel.InitrdPath,
 		CommandLine:  commandLine,
 		DiskPath:     disk,
 		DataDiskPath: dataDisk,
-		Shares: []Share{
-			{Tag: k3sShareTag, HostPath: k3sDir, ReadOnly: true},
-			{Tag: kubeShareTag, HostPath: kubeDir},
-		},
-		HandlesStop: true,
-		Rosetta:     cfg.Rosetta,
+		Shares:       shares,
+		HandlesStop:  true,
+		Rosetta:      cfg.Rosetta,
 	}, nil
 }

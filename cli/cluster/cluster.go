@@ -203,6 +203,17 @@ func start(cmd *cobra.Command) error {
 			cmd.Flags().Changed("rosetta") && flagRosetta != cfg.Rosetta {
 			return fmt.Errorf("%q is %s; stop it to change --rosetta", flagName, status.State)
 		}
+		if len(flagAddons) > 0 {
+			if !vm.AddonsSupported(cfg) {
+				return fmt.Errorf("cluster %q was created before addon support; recreate it to use --addons", flagName)
+			}
+			if err := enableAddons(&cfg, flagAddons); err != nil {
+				return err
+			}
+			if err := vm.WriteConfig(flagName, cfg); err != nil {
+				return fmt.Errorf("writing config: %w", err)
+			}
+		}
 	}
 	status, err := vm.ReadState(flagName)
 	if err != nil {
@@ -223,7 +234,19 @@ func start(cmd *cobra.Command) error {
 			return err
 		}
 	}
-	return ready()
+	if err := ready(); err != nil {
+		return err
+	}
+	// Applies changes made while it was stopped, and removes addons
+	// disabled meanwhile.
+	cfg, err := vm.ReadConfig(flagName)
+	if err != nil {
+		return err
+	}
+	if vm.AddonsSupported(cfg) {
+		return applyAddons(cfg)
+	}
+	return nil
 }
 
 // startConfig is the cluster's saved config (or the defaults) with the
@@ -255,6 +278,11 @@ func startConfig(cmd *cobra.Command) (vm.VMConfig, error) {
 	}
 	if cmd.Flags().Changed("rosetta") {
 		cfg.Rosetta = flagRosetta
+	}
+	if !vm.Exists(flagName) {
+		if err := enableAddons(&cfg, flagAddons); err != nil {
+			return cfg, err
+		}
 	}
 	return cfg, nil
 }
@@ -634,10 +662,11 @@ func addStartFlags(c *cobra.Command) {
 	c.Flags().StringVarP(&flagMemory, "memory", "m", "", `RAM size, e.g. "4G", "8192M" (default: 4G)`)
 	c.Flags().StringVar(&flagK3s, "k3s-version", vm.DefaultK3sVersion, "k3s release (saved)")
 	c.Flags().BoolVar(&flagRosetta, "rosetta", false, "run linux/amd64 binaries in pods with Rosetta (saved); the image must be labelled arm64, see docs/cluster.md")
+	c.Flags().StringSliceVar(&flagAddons, "addons", nil, "enable these addons, comma-separated (saved); see 'monolith cluster addons'")
 }
 
 func init() {
-	Cmd.AddCommand(useCmd, startCmd, stopCmd, pauseCmd, resumeCmd, listCmd, rmCmd, kubeconfigCmd, loadCmd)
+	Cmd.AddCommand(useCmd, startCmd, stopCmd, pauseCmd, resumeCmd, listCmd, rmCmd, kubeconfigCmd, loadCmd, addonsCmd)
 
 	for _, c := range []*cobra.Command{startCmd, stopCmd, pauseCmd, resumeCmd, rmCmd, kubeconfigCmd, loadCmd} {
 		c.Flags().StringVarP(&flagName, "name", "n", defaultName, "cluster VM name")

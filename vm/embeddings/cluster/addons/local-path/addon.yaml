@@ -1,0 +1,10 @@
+name: local-path
+description: Dynamic PersistentVolumes on the node's data disk (default StorageClass)
+maintainer: Rancher (bundled with k3s)
+kind: k3s
+k3s: local-storage
+default: true
+aliases: [storage-provisioner, default-storageclass]
+confirm: Without local-path, new PersistentVolumeClaims stay Pending (existing volumes keep their data).
+wait:
+  - deployment: kube-system/local-path-provisioner

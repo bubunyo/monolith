@@ -34,13 +34,15 @@ const (
 	// step markers, and is also recorded for alpine VMs; layout 5 mounts the
 	// Mac's /var/folders (GuestLayoutTempShare); layout 6 grows the data
 	// disk's filesystem (GuestLayoutDiskResize); layout 7 adds the cluster
-	// image's load service (GuestLayoutImageLoad).
-	GuestLayout = 7
+	// image's load service (GuestLayoutImageLoad); layout 8 adds the
+	// cluster image's addons share and sync service (GuestLayoutAddons).
+	GuestLayout = 8
 
 	// Minimum GuestLayout for each feature that needs guest files.
 	GuestLayoutRosetta   = 2 // also clean shutdown and file-change events
 	GuestLayoutBootSteps = 4
 	GuestLayoutImageLoad = 7 // cluster image: `monolith cluster load`
+	GuestLayoutAddons    = 8 // cluster image: `monolith cluster addons`
 
 	k3sShareTag       = "k3s"
 	k3sBinaryName     = "k3s"

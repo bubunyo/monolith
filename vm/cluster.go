@@ -21,7 +21,8 @@ import (
 // network: 127.0.0.1:<kube_port> relays to the k3s API server in the guest,
 // and every LoadBalancer and NodePort service gets a forward on its port, as
 // a docker host does for published container ports. vms/<name>/load.sock
-// relays to the guest's image load service. Connections fail while k3s is
+// relays to the guest's image load service and addons.sock to its addon
+// sync service. Connections fail while k3s is
 // still starting (nothing is listening yet).
 type clusterServices struct {
 	name     string
@@ -29,6 +30,8 @@ type clusterServices struct {
 	listener net.Listener
 	load     net.Listener
 	loadPath string
+	addons   net.Listener
+	addPath  string
 	cancel   context.CancelFunc
 	fwd      *portForwarder
 
@@ -61,11 +64,25 @@ func startClusterServices(name string, cfg VMConfig, user *mnet.UserNetwork, log
 		l.Close()
 		return nil, fmt.Errorf("listening on %s: %w", loadPath, err)
 	}
+	addPath, err := VMAddonsSockPath(name)
+	if err != nil {
+		l.Close()
+		load.Close()
+		return nil, err
+	}
+	os.Remove(addPath)
+	addons, err := net.Listen("unix", addPath)
+	if err != nil {
+		l.Close()
+		load.Close()
+		return nil, fmt.Errorf("listening on %s: %w", addPath, err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &clusterServices{name: name, user: user, listener: l, load: load, loadPath: loadPath, cancel: cancel}
+	s := &clusterServices{name: name, user: user, listener: l, load: load, loadPath: loadPath, addons: addons, addPath: addPath, cancel: cancel}
 	s.fwd = newPortForwarder(user, logger, s.servicePorts)
 	go serveGuest(ctx, user, l, KubeAPIPort)
 	go serveGuest(ctx, user, load, ClusterLoadPort)
+	go serveGuest(ctx, user, addons, ClusterAddonsPort)
 	go s.fwd.run(ctx)
 	logger.Info("Kubernetes API for %q on localhost:%d", name, cfg.KubePort)
 	return s, nil
@@ -190,5 +207,7 @@ func (s *clusterServices) close() {
 	s.listener.Close()
 	s.load.Close()
 	os.Remove(s.loadPath)
+	s.addons.Close()
+	os.Remove(s.addPath)
 	s.fwd.stop()
 }

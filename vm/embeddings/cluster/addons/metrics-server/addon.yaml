@@ -1,0 +1,8 @@
+name: metrics-server
+description: Resource metrics for kubectl top and autoscaling
+maintainer: Kubernetes (bundled with k3s)
+kind: k3s
+k3s: metrics-server
+default: true
+wait:
+  - deployment: kube-system/metrics-server

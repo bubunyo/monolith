@@ -5,6 +5,7 @@
 DATA_DISK=/dev/vdb
 K3S_DIR=/opt/monolith/k3s
 OUT_DIR=/opt/monolith/out
+ADDONS_DIR=/opt/monolith/addons
 
 # libgpiod's gpiomon watches the power button (cluster-serve power); socat
 # serves image loads (cluster-serve load).
@@ -53,6 +54,14 @@ mount --make-rshared /
 mkdir -p "$K3S_DIR" "$OUT_DIR"
 mount -t virtiofs -o ro k3s "$K3S_DIR" || echo "cluster-setup: mounting k3s failed"
 mount -t virtiofs kube "$OUT_DIR" || echo "cluster-setup: mounting the kubeconfig share failed"
+
+# Addons (guest layout 8): the host renders k3s's config and the addon
+# manifests into a read-only share, installed here before k3s starts.
+# Older hosts don't share it.
+mkdir -p "$ADDONS_DIR"
+if mount -t virtiofs -o ro addons "$ADDONS_DIR" 2>/dev/null; then
+	/usr/local/bin/cluster-addons install || echo "cluster-setup: installing addons failed"
+fi
 
 # Rosetta runs x86-64 binaries when the host passes monolith.rosetta=1 and
 # shares it (virtio-fs tag rosetta). Flag F opens the interpreter now, so it

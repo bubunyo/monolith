@@ -31,12 +31,14 @@ log. k3s's own log is `/var/log/k3s.log` in the VM.
 | `cluster kubeconfig` | Print a standalone kubeconfig, for `KUBECONFIG=<file>` in scripts. |
 | `cluster list` | State, k3s version, context (`*` = current), CPUs, memory, data disk use, API address and forwarded service ports. `-q` prints only names. |
 | `cluster load IMAGE...` | Load images into the node without a registry, see [Loading images](#loading-images). |
+| `cluster addons` | List, enable and disable optional components, see [Addons](#addons). |
 | `cluster rm` | Delete the VM and its context. |
 
 Every command except `list` and `use` takes `-n`/`--name` (default `cluster-default`), so
 several clusters can run at once. `start` also takes `--cpus` (default 2),
-`--memory` (default 4G), `--k3s-version` and `--rosetta` (see
-[amd64 images](#amd64-images-rosetta)); they are saved for later starts, and
+`--memory` (default 4G), `--k3s-version`, `--rosetta` (see
+[amd64 images](#amd64-images-rosetta)) and `--addons` (see [Addons](#addons));
+they are saved for later starts, and
 the k3s version and Rosetta only change while the cluster is stopped.
 
 ## Your kubeconfig
@@ -135,6 +137,30 @@ crane mutate vendor/app@$(crane digest --platform linux/amd64 vendor/app:1.2) \
 Multi-arch images run natively. Expect amd64 code to run slower than native
 (around 1.4× in a CPU-bound test), and programs that need CPU features Rosetta
 doesn't provide (such as AVX-512) won't run.
+
+## Addons
+
+Optional components, like minikube's addons:
+
+```bash
+monolith cluster addons                       # what's available and what's on
+monolith cluster addons disable metrics-server
+monolith cluster addons enable metrics-server
+monolith cluster start --addons local-path    # enable at start (saved)
+```
+
+| Addon | On by default | |
+|---|---|---|
+| `metrics-server` | yes | Resource metrics for `kubectl top` and autoscaling. |
+| `local-path` | yes | Dynamic PersistentVolumes on the cluster's data disk; the default StorageClass. Also answers to `storage-provisioner` and `default-storageclass`. |
+| `servicelb` | yes | Serves LoadBalancer services on the node, which monolith forwards to localhost. |
+
+These three ship with k3s; turning one off frees its memory. On a running
+cluster a change applies at once: k3s restarts (the API is away for a few
+seconds; pods keep running) and the command waits until the addon is up or
+gone. On a stopped cluster the change is saved and `addons list` shows it as
+`(pending)` until the next `start`. Paused clusters refuse changes, and
+clusters created before addon support need recreating.
 
 ## What's inside
 

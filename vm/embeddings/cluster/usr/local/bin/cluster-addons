@@ -1,0 +1,90 @@
+#!/bin/sh
+# cluster-addons — installs the addons the host rendered into its share
+# (/opt/monolith/addons: k3s.yaml and manifests/).
+#
+#   cluster-addons install   cluster-setup, before k3s starts: copies the
+#                            k3s config and the manifests into place.
+#   (no argument)            one `monolith cluster addons` connection
+#                            (cluster-serve addons): reads a request line
+#                            ("sync"), applies the share and answers one
+#                            line, "ok" or "error <reason>".
+#
+# Sync copies new and changed manifests, removes the objects of manifests
+# no longer in the share (k3s leaves them when a file goes away), and
+# restarts k3s when its config changed. Pods keep running across that
+# restart: their shims outlive k3s.
+
+K3S=/opt/monolith/k3s/k3s
+SHARE=/opt/monolith/addons
+CONFIG=/etc/rancher/k3s/monolith.yaml
+MANIFESTS=/var/lib/rancher/k3s/server/manifests
+
+# copy <src> <dst>: copies if different; true when it copied.
+copy() {
+	cmp -s "$1" "$2" && return 1
+	cp "$1" "$2.tmp" && mv "$2.tmp" "$2"
+}
+
+install_manifests() {
+	mkdir -p "$MANIFESTS"
+	for f in "$SHARE"/manifests/*.yaml; do
+		[ -e "$f" ] || continue
+		copy "$f" "$MANIFESTS/monolith-${f##*/}"
+	done
+}
+
+install_config() {
+	mkdir -p "${CONFIG%/*}"
+	copy "$SHARE/k3s.yaml" "$CONFIG"
+}
+
+remove_stale() {
+	for f in "$MANIFESTS"/monolith-*.yaml; do
+		[ -e "$f" ] || continue
+		name=${f##*/monolith-}
+		[ -e "$SHARE/manifests/$name" ] && continue
+		# Out of k3s's sight first, so it doesn't apply it again meanwhile.
+		tmp=/tmp/cluster-addons-$name
+		mv "$f" "$tmp"
+		if ! "$K3S" kubectl delete -f "$tmp" --ignore-not-found --wait --timeout=3m >>"$log" 2>&1; then
+			mv "$tmp" "$f"
+			return 1
+		fi
+		rm -f "$tmp"
+	done
+}
+
+# k3s renames its process to k3s-server.
+restart_k3s() {
+	pkill -TERM -x k3s-server 2>/dev/null || return 0
+	i=0
+	while pgrep -x k3s-server >/dev/null && [ $i -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+}
+
+if [ "$1" = install ]; then
+	[ -f "$SHARE/k3s.yaml" ] || exit 0
+	install_config
+	install_manifests
+	exit 0
+fi
+
+read -r request
+if [ "$request" != sync ]; then
+	echo "error unknown request: $request"
+	exit 0
+fi
+log=$(mktemp)
+if [ ! -f "$SHARE/k3s.yaml" ]; then
+	echo "error the addons share isn't mounted"
+elif ! install_manifests >>"$log" 2>&1; then
+	echo "error copying manifests: $(tail -n 3 "$log" | tr '\n' ' ')"
+elif ! remove_stale; then
+	echo "error removing an addon: $(tail -n 3 "$log" | tr '\n' ' ')"
+else
+	install_config && restart_k3s
+	echo ok
+fi
+rm -f "$log"
