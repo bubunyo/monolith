@@ -155,9 +155,10 @@ monolith cluster addons enable traefik --set http=8088 --set https=8443   # opti
 | `metrics-server` | yes | Resource metrics for `kubectl top` and autoscaling. |
 | `local-path` | yes | Dynamic PersistentVolumes on the cluster's data disk; the default StorageClass. Also answers to `storage-provisioner` and `default-storageclass`. |
 | `servicelb` | yes | Serves LoadBalancer services on the node, which monolith forwards to localhost. |
+| `registry` | no | Image registry on `localhost:5000`, see [Registry](#registry). Options: `port` (5000), `size` (10Gi), `aliases`. |
 | `traefik` | no | Ingress controller on localhost, see [Ingress](#ingress-traefik). Also answers to `ingress`. Options: `http` (80), `https` (443), `dashboard` (false). |
 
-These ship with k3s; turning one off frees its memory. On a running
+All but `registry` ship with k3s; turning one off frees its memory. On a running
 cluster a change applies at once: k3s restarts (the API is away for a few
 seconds; pods keep running) and the command waits until the addon is up or
 gone. On a stopped cluster the change is saved and `addons list` shows it as
@@ -186,6 +187,30 @@ and `cluster list` shows `80!`. Pick other ports with
 `--set http=8088 --set https=8443` (then `http://web.localhost:8088`); on a
 running cluster that changes them without a restart. `--set dashboard=true`
 serves Traefik's dashboard on the http port at `/dashboard/`.
+
+### Registry
+
+```bash
+monolith cluster addons enable registry
+crane copy alpine:3.21 localhost:5000/me/alpine:dev --insecure
+kubectl run a --image=localhost:5000/me/alpine:dev -- sleep 3600
+```
+
+A [registry:3](https://distribution.github.io/distribution/) in the
+cluster, on `localhost:5000` from the Mac. Pods pull the same names the Mac
+pushes: the node's containerd sends `localhost:5000` to the registry
+(a `registries.yaml` mirror). Images live on a PersistentVolume on the data
+disk (`--set size=20Gi`; it needs `local-path`, which enabling turns on), so
+they survive `stop`/`start`; disabling the addon deletes them.
+
+`--set port=5001` moves it (then use `localhost:5001/...` on both sides; on
+Macs with AirPlay Receiver on, 5000 may be taken). `--set
+aliases=registry.local` lets pods use other names for it too, e.g. for
+manifests that name a registry you don't want to edit. Push from the Mac with
+`crane`, `skopeo` or `docker buildx` on the Mac; a monolith docker host's
+`localhost` is the VM, not the Mac, so `docker push localhost:5000/...`
+through it doesn't reach the registry. [`cluster load`](#loading-images)
+needs no registry at all.
 
 ## What's inside
 

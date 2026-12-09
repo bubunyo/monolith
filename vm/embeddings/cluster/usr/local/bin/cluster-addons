@@ -26,10 +26,13 @@ copy() {
 }
 
 install_manifests() {
-	mkdir -p "$MANIFESTS"
+	mkdir -p "$MANIFESTS" || return 1
 	for f in "$SHARE"/manifests/*.yaml; do
 		[ -e "$f" ] || continue
+		# copy is false for a file already in place too, so check the
+		# result instead.
 		copy "$f" "$MANIFESTS/monolith-${f##*/}"
+		cmp -s "$f" "$MANIFESTS/monolith-${f##*/}" || return 1
 	done
 }
 

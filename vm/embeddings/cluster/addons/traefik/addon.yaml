@@ -13,3 +13,4 @@ wait:
 note: >-
   Traefik serves {{url "http" .Options.http}} and {{url "https" .Options.https}} (self-signed certificate).
   An Ingress with host app.localhost answers on {{url "http" .Options.http "app"}}.
+min_layout: 9

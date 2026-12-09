@@ -2,7 +2,9 @@ package vm
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,10 +58,12 @@ type Addon struct {
 	Options     map[string]AddonOption `yaml:"options,omitempty"` // for --set
 	Confirm     string                 `yaml:"confirm,omitempty"` // asked before disabling
 	Wait        []AddonWait            `yaml:"wait,omitempty"`
-	Note        string                 `yaml:"note,omitempty"` // template printed after enabling
+	Note        string                 `yaml:"note,omitempty"`       // template printed after enabling
+	MinLayout   int                    `yaml:"min_layout,omitempty"` // guest layout the addon needs, beyond GuestLayoutAddons
 
 	dir         string // catalog directory, for templates and charts
 	hasManifest bool   // kind k3s: manifest.yaml.tmpl configures the component
+	hasMirrors  bool   // registries.yaml.tmpl: registry mirrors for the node's containerd
 }
 
 // AddonOption is a --set option with its default.
@@ -72,7 +77,32 @@ const (
 	OptionPort   = "port"
 	OptionBool   = "bool"
 	OptionString = "string"
+	OptionHosts  = "hosts" // comma-separated host names, maybe empty
+	OptionSize   = "size"  // a Kubernetes quantity like 10Gi
 )
+
+var (
+	hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+	sizeRE = regexp.MustCompile(`^[1-9][0-9]*(Mi|Gi|Ti)$`)
+)
+
+// addonsSharePath is the addons share in the guest; k3s reads the
+// registries file from it.
+const addonsSharePath = "/opt/monolith/addons"
+
+// splitList splits a comma-separated option, dropping empty entries.
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// templateFuncs are available in addon templates.
+var templateFuncs = template.FuncMap{"list": splitList}
 
 // RenderNote renders the addon's note with its options. The template has
 // url: {{url "http" .Options.http "app"}} is http://app.localhost:<port>,
@@ -164,6 +194,8 @@ func loadCatalog(fsys fs.FS) ([]Addon, error) {
 			_, err := fs.Stat(fsys, path.Join(e.Name(), "manifest.yaml.tmpl"))
 			a.hasManifest = err == nil
 		}
+		_, err = fs.Stat(fsys, path.Join(e.Name(), "registries.yaml.tmpl"))
+		a.hasMirrors = err == nil
 		addons = append(addons, a)
 	}
 	sort.Slice(addons, func(i, j int) bool { return addons[i].Name < addons[j].Name })
@@ -199,6 +231,11 @@ func AddonEnabled(cfg VMConfig, a Addon) bool {
 // AddonsSupported reports whether the cluster's disk has the addon pieces.
 func AddonsSupported(cfg VMConfig) bool {
 	return cfg.GuestLayout >= GuestLayoutAddons
+}
+
+// AddonSupported reports whether the cluster's disk can run addon a.
+func AddonSupported(cfg VMConfig, a Addon) bool {
+	return AddonsSupported(cfg) && cfg.GuestLayout >= a.MinLayout
 }
 
 // SetAddon enables or disables a (and, when enabling, what it requires) in
@@ -274,6 +311,18 @@ func checkOptions(cfg VMConfig, a Addon, opts map[string]string) (map[string]str
 				return nil, fmt.Errorf("addon %s: %s=%q isn't true or false", a.Name, k, v)
 			}
 			v = strconv.FormatBool(b)
+		case OptionHosts:
+			hosts := splitList(strings.ToLower(v))
+			for _, h := range hosts {
+				if !hostRE.MatchString(h) {
+					return nil, fmt.Errorf("addon %s: %s: %q isn't a host name", a.Name, k, h)
+				}
+			}
+			v = strings.Join(hosts, ",")
+		case OptionSize:
+			if !sizeRE.MatchString(v) {
+				return nil, fmt.Errorf("addon %s: %s=%q isn't a size like 10Gi", a.Name, k, v)
+			}
 		}
 		out[k] = v
 	}
@@ -317,16 +366,23 @@ func addonOptions(cfg VMConfig, a Addon) map[string]string {
 
 // renderedAddons is what the addons share holds.
 type renderedAddons struct {
-	k3sConfig []byte
-	manifests map[string][]byte // file name -> content
+	k3sConfig  []byte
+	registries []byte            // nil when no addon has mirrors
+	manifests  map[string][]byte // file name -> content
 }
 
 // renderAddons renders cfg's enabled addons from the catalog in fsys.
 func renderAddons(fsys fs.FS, addons []Addon, cfg VMConfig) (renderedAddons, error) {
 	out := renderedAddons{manifests: map[string][]byte{}}
 	disable := []string{}
+	mirrors := map[string]any{}
 	for _, a := range addons {
 		enabled := AddonEnabled(cfg, a)
+		if enabled && a.hasMirrors {
+			if err := addMirrors(fsys, a, addonOptions(cfg, a), mirrors); err != nil {
+				return out, fmt.Errorf("addon %s: %w", a.Name, err)
+			}
+		}
 		switch a.Kind {
 		case AddonKindK3s:
 			if !enabled {
@@ -349,12 +405,47 @@ func renderAddons(fsys fs.FS, addons []Addon, cfg VMConfig) (renderedAddons, err
 		}
 	}
 	sort.Strings(disable)
-	k3s, err := yaml.Marshal(map[string]any{"disable": disable})
+	k3sCfg := map[string]any{"disable": disable}
+	header := "# Written by monolith from config.json; edits are overwritten.\n"
+	if len(mirrors) > 0 {
+		reg, err := yaml.Marshal(map[string]any{"mirrors": mirrors})
+		if err != nil {
+			return out, err
+		}
+		out.registries = append([]byte(header), reg...)
+		k3sCfg["private-registry"] = addonsSharePath + "/registries.yaml"
+		// k3s reads the file only at startup: a change to it must change
+		// this file too, which restarts k3s.
+		sum := sha256.Sum256(out.registries)
+		header += "# registries.yaml sha256 " + hex.EncodeToString(sum[:8]) + "\n"
+	}
+	k3s, err := yaml.Marshal(k3sCfg)
 	if err != nil {
 		return out, err
 	}
-	out.k3sConfig = append([]byte("# Written by monolith from config.json; edits are overwritten.\n"), k3s...)
+	out.k3sConfig = append([]byte(header), k3s...)
 	return out, nil
+}
+
+// addMirrors renders a's registries.yaml.tmpl and adds its mirrors.
+func addMirrors(fsys fs.FS, a Addon, opts map[string]string, mirrors map[string]any) error {
+	data, err := renderTemplate(fsys, path.Join(a.dir, "registries.yaml.tmpl"), struct{ Options map[string]string }{opts})
+	if err != nil {
+		return err
+	}
+	var frag struct {
+		Mirrors map[string]any `yaml:"mirrors"`
+	}
+	if err := yaml.Unmarshal(data, &frag); err != nil {
+		return fmt.Errorf("registries.yaml.tmpl: %w", err)
+	}
+	for name, m := range frag.Mirrors {
+		if _, ok := mirrors[name]; ok {
+			return fmt.Errorf("mirror %q is set by another addon", name)
+		}
+		mirrors[name] = m
+	}
+	return nil
 }
 
 // renderAddonManifest renders a manifest addon's template (or a k3s
@@ -395,7 +486,7 @@ func renderTemplate(fsys fs.FS, name string, data any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := template.New(path.Base(name)).Option("missingkey=error").Parse(string(src))
+	tmpl, err := template.New(path.Base(name)).Funcs(templateFuncs).Option("missingkey=error").Parse(string(src))
 	if err != nil {
 		return nil, err
 	}
@@ -441,8 +532,20 @@ func writeAddonsShare(dir string, r renderedAddons) error {
 		}
 		return os.Rename(tmp, p)
 	}
+	// The registries file first: k3s.yaml points at it.
+	reg := filepath.Join(dir, "registries.yaml")
+	if r.registries != nil {
+		if err := write(reg, r.registries); err != nil {
+			return err
+		}
+	}
 	if err := write(filepath.Join(dir, "k3s.yaml"), r.k3sConfig); err != nil {
 		return err
+	}
+	if r.registries == nil {
+		if err := os.Remove(reg); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	entries, err := os.ReadDir(mdir)
 	if err != nil {

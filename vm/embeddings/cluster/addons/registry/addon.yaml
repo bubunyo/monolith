@@ -1,0 +1,19 @@
+name: registry
+description: Image registry on localhost; pods pull the same names the Mac pushes
+maintainer: CNCF Distribution (registry:3)
+kind: manifest
+version: "3.1.3"
+images:
+  - registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+requires: [local-path]
+options:
+  port: {default: "5000", type: port}
+  size: {default: "10Gi", type: size}
+  aliases: {default: "", type: hosts}
+confirm: Disabling the registry deletes the images stored in it.
+wait:
+  - deployment: monolith-registry/registry
+note: >-
+  Push to localhost:{{.Options.port}}/NAME:TAG (e.g. crane copy alpine:3.21 localhost:{{.Options.port}}/me/alpine:dev --insecure);
+  pods pull the same name{{with .Options.aliases}}, or under {{.}}{{end}}.
+min_layout: 9

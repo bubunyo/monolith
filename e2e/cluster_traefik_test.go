@@ -62,6 +62,11 @@ func TestClusterTraefik(t *testing.T) {
 	require.Eventually(t, func() bool { return !servesHost(http1, "web.localhost", "nginx") }, time.Minute, time.Second,
 		"the old port stops answering")
 
+	// A boot finds the manifest already in place; the sync must still pass.
+	cluster("stop")
+	cluster("start")
+	waitServesHost(t, http2, "web.localhost", "Welcome to nginx", 3*time.Minute)
+
 	cluster("addons", "disable", "traefik")
 	_, code = kubectl("-n", "kube-system", "get", "deployment", "traefik")
 	require.NotZero(t, code, "disable waits until traefik is gone")
