@@ -70,3 +70,22 @@ func TestStartConfigAddons(t *testing.T) {
 	_, err = startConfig(startCommand(t, "new-cluster", "--addons", "nope"))
 	require.ErrorContains(t, err, "no addon")
 }
+
+func TestSetAddonTraefikOptions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeAddonCluster(t, "c", vm.GuestLayout)
+
+	require.NoError(t, setAddon("ingress", true, map[string]string{"http": "8088", "https": "8443"}))
+	cfg, err := vm.ReadConfig("c")
+	require.NoError(t, err)
+	a, _ := vm.LookupAddon("traefik")
+	require.True(t, vm.AddonEnabled(cfg, a))
+	require.Equal(t, map[string]int{"http": 8088, "https": 8443}, a.Ports(cfg))
+
+	require.NoError(t, setAddon("traefik", true, map[string]string{"http": "9000"}))
+	cfg, _ = vm.ReadConfig("c")
+	require.Equal(t, map[string]int{"http": 9000, "https": 8443}, a.Ports(cfg), "options are kept and updated")
+
+	require.ErrorContains(t, setAddon("traefik", true, map[string]string{"https": "9000"}), "both port 9000")
+	require.ErrorContains(t, setAddon("traefik", true, map[string]string{"dashboard": "yes please"}), "isn't true or false")
+}

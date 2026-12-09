@@ -31,6 +31,11 @@ func TestAddonCatalog(t *testing.T) {
 		switch a.Kind {
 		case AddonKindK3s:
 			require.NotEmpty(t, a.K3s, a.Name)
+			if a.hasManifest {
+				data, err := renderAddonManifest(sub, a, addonOptions(VMConfig{}, a))
+				require.NoError(t, err, a.Name)
+				requireYAML(t, data)
+			}
 		case AddonKindManifest, AddonKindChart:
 			data, err := renderAddonManifest(sub, a, addonOptions(VMConfig{}, a))
 			require.NoError(t, err, a.Name)
@@ -39,6 +44,15 @@ func TestAddonCatalog(t *testing.T) {
 		default:
 			t.Fatalf("addon %s: unknown kind %q", a.Name, a.Kind)
 		}
+		defaults := map[string]string{}
+		for k, o := range a.Options {
+			require.Contains(t, []string{"", OptionPort, OptionBool, OptionString}, o.Type, "addon %s option %s", a.Name, k)
+			defaults[k] = o.Default
+		}
+		_, err := checkOptions(VMConfig{}, a, defaults)
+		require.NoError(t, err, "addon %s: defaults must be valid", a.Name)
+		_, err = a.RenderNote(VMConfig{})
+		require.NoError(t, err, "addon %s: note", a.Name)
 		for _, img := range a.Images {
 			require.Contains(t, img, "@sha256:", "addon %s: image %s must be pinned by digest", a.Name, img)
 		}
@@ -73,12 +87,14 @@ func requireYAML(t *testing.T, data []byte) {
 }
 
 var testCatalogFS = fstest.MapFS{
-	"metrics/addon.yaml":     {Data: []byte("name: metrics\ndescription: m\nmaintainer: k\nkind: k3s\nk3s: metrics-server\ndefault: true\n")},
-	"web/addon.yaml":         {Data: []byte("name: web\ndescription: w\nmaintainer: x\nkind: manifest\nrequires: [base]\noptions:\n  port: \"80\"\n")},
-	"web/manifest.yaml.tmpl": {Data: []byte("kind: Service\nport: {{.Options.port}}\n")},
-	"base/addon.yaml":        {Data: []byte("name: base\ndescription: b\nmaintainer: x\nkind: chart\nnamespace: base-ns\naliases: [foundation]\n")},
-	"base/chart.tgz":         {Data: []byte("chart-bytes")},
-	"base/values.yaml.tmpl":  {Data: []byte("replicas: 1\n")},
+	"metrics/addon.yaml":       {Data: []byte("name: metrics\ndescription: m\nmaintainer: k\nkind: k3s\nk3s: metrics-server\ndefault: true\n")},
+	"web/addon.yaml":           {Data: []byte("name: web\ndescription: w\nmaintainer: x\nkind: manifest\nrequires: [base]\noptions:\n  port: {default: \"80\", type: port}\n  tls: {default: \"443\", type: port}\n  debug: {default: \"false\", type: bool}\n")},
+	"web/manifest.yaml.tmpl":   {Data: []byte("kind: Service\nport: {{.Options.port}}\ndebug: {{.Options.debug}}\n")},
+	"base/addon.yaml":          {Data: []byte("name: base\ndescription: b\nmaintainer: x\nkind: chart\nnamespace: base-ns\naliases: [foundation]\n")},
+	"base/chart.tgz":           {Data: []byte("chart-bytes")},
+	"base/values.yaml.tmpl":    {Data: []byte("replicas: 1\n")},
+	"proxy/addon.yaml":         {Data: []byte("name: proxy\ndescription: p\nmaintainer: k\nkind: k3s\nk3s: traefik\naliases: [ingress]\n")},
+	"proxy/manifest.yaml.tmpl": {Data: []byte("kind: HelmChartConfig\n")},
 }
 
 func useTestCatalog(t *testing.T) []Addon {
@@ -97,7 +113,7 @@ func TestRenderAddons(t *testing.T) {
 	r, err := renderAddons(testCatalogFS, addons, VMConfig{})
 	require.NoError(t, err)
 	require.Equal(t, "# Written by monolith from config.json; edits are overwritten.\ndisable:\n    - traefik\n", string(r.k3sConfig))
-	require.Empty(t, r.manifests, "manifest and chart addons are off by default")
+	require.Empty(t, r.manifests, "addons that are off render nothing")
 
 	cfg := VMConfig{}
 	web, err := LookupAddon("web")
@@ -113,7 +129,17 @@ func TestRenderAddons(t *testing.T) {
 	r, err = renderAddons(testCatalogFS, addons, cfg)
 	require.NoError(t, err)
 	require.Contains(t, string(r.k3sConfig), "- metrics-server\n    - traefik\n")
-	require.Equal(t, "kind: Service\nport: 8080\n", string(r.manifests["web.yaml"]))
+	require.Equal(t, "kind: Service\nport: 8080\ndebug: false\n", string(r.manifests["web.yaml"]))
+	require.NotContains(t, r.manifests, "metrics.yaml", "a k3s addon without a template has no manifest")
+
+	proxy, err := LookupAddon("ingress")
+	require.NoError(t, err)
+	_, err = SetAddon(&cfg, proxy, true, nil)
+	require.NoError(t, err)
+	r, err = renderAddons(testCatalogFS, addons, cfg)
+	require.NoError(t, err)
+	require.NotContains(t, string(r.k3sConfig), "traefik", "enabled: no longer disabled")
+	require.Equal(t, "kind: HelmChartConfig\n", string(r.manifests["proxy.yaml"]), "and configured by its template")
 
 	var hc struct {
 		Kind string `yaml:"kind"`
@@ -140,6 +166,21 @@ func TestSetAddonRules(t *testing.T) {
 
 	_, err = SetAddon(&cfg, web, true, map[string]string{"nope": "1"})
 	require.ErrorContains(t, err, `no option "nope"`)
+	_, err = SetAddon(&cfg, web, true, map[string]string{"port": "http"})
+	require.ErrorContains(t, err, "isn't a port")
+	_, err = SetAddon(&cfg, web, true, map[string]string{"port": "70000"})
+	require.ErrorContains(t, err, "isn't a port")
+	_, err = SetAddon(&cfg, web, true, map[string]string{"port": "443"})
+	require.ErrorContains(t, err, "both port 443")
+	_, err = SetAddon(&cfg, web, true, map[string]string{"debug": "maybe"})
+	require.ErrorContains(t, err, "isn't true or false")
+	_, err = SetAddon(&cfg, web, true, map[string]string{"debug": "1", "port": "08080"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"debug": "true", "port": "8080"}, cfg.ClusterAddons["web"].Options, "normalized")
+	require.Equal(t, map[string]int{"port": 8080, "tls": 443}, web.Ports(cfg))
+	_, err = SetAddon(&cfg, web, true, map[string]string{"tls": "8080"})
+	require.ErrorContains(t, err, "both port 8080", "checked against the saved options too")
+	cfg = VMConfig{}
 
 	_, err = SetAddon(&cfg, web, true, nil)
 	require.NoError(t, err)
@@ -181,7 +222,7 @@ func TestAppliedAddons(t *testing.T) {
 	require.Nil(t, AppliedAddons("c"))
 	require.NoError(t, os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".monolith", "vms", "c"), 0755))
 	require.NoError(t, WriteAppliedAddons("c", VMConfig{}))
-	require.Equal(t, map[string]bool{"metrics": true, "web": false, "base": false}, AppliedAddons("c"))
+	require.Equal(t, map[string]bool{"metrics": true, "web": false, "base": false, "proxy": false}, AppliedAddons("c"))
 }
 
 func TestParseAddonsReply(t *testing.T) {
@@ -194,4 +235,55 @@ func TestParseAddonsReply(t *testing.T) {
 func TestClusterAddonsShareByGuestLayout(t *testing.T) {
 	require.False(t, AddonsSupported(VMConfig{GuestLayout: GuestLayoutImageLoad}))
 	require.True(t, AddonsSupported(VMConfig{GuestLayout: GuestLayout}))
+}
+
+func TestTraefikAddon(t *testing.T) {
+	sub, err := fs.Sub(embeddings, addonsRoot)
+	require.NoError(t, err)
+	r, err := renderAddons(sub, catalog, VMConfig{})
+	require.NoError(t, err)
+	require.Contains(t, string(r.k3sConfig), "- traefik\n", "off by default")
+	require.Empty(t, r.manifests)
+
+	cfg := VMConfig{}
+	a, err := LookupAddon("ingress")
+	require.NoError(t, err)
+	require.Equal(t, "traefik", a.Name)
+	_, err = SetAddon(&cfg, a, true, map[string]string{"http": "8088"})
+	require.NoError(t, err)
+	r, err = renderAddons(sub, catalog, cfg)
+	require.NoError(t, err)
+	require.NotContains(t, string(r.k3sConfig), "traefik")
+
+	var hcc struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+		Spec struct {
+			ValuesContent string `yaml:"valuesContent"`
+		} `yaml:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(r.manifests["traefik.yaml"], &hcc))
+	require.Equal(t, "HelmChartConfig", hcc.Kind)
+	require.Equal(t, "traefik", hcc.Metadata.Name, "the name k3s's HelmChart looks for")
+	var values struct {
+		Ports map[string]struct {
+			ExposedPort int `yaml:"exposedPort"`
+		} `yaml:"ports"`
+		IngressRoute struct {
+			Dashboard struct {
+				Enabled bool `yaml:"enabled"`
+			} `yaml:"dashboard"`
+		} `yaml:"ingressRoute"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(hcc.Spec.ValuesContent), &values))
+	require.Equal(t, 8088, values.Ports["web"].ExposedPort)
+	require.Equal(t, 443, values.Ports["websecure"].ExposedPort)
+	require.False(t, values.IngressRoute.Dashboard.Enabled)
+	require.Equal(t, map[string]int{"http": 8088, "https": 443}, a.Ports(cfg))
+
+	note, err := a.RenderNote(cfg)
+	require.NoError(t, err)
+	require.Equal(t, "Traefik serves http://localhost:8088 and https://localhost (self-signed certificate). An Ingress with host app.localhost answers on http://app.localhost:8088.", note)
 }

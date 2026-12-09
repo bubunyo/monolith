@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -32,33 +33,84 @@ const (
 	addonsShareTag = "addons"
 	addonsRoot     = "embeddings/cluster/addons"
 
-	AddonKindK3s      = "k3s"      // a component k3s packages; toggled through its disable list
+	AddonKindK3s      = "k3s"      // a component k3s packages; toggled through its disable list, optionally configured by manifest.yaml.tmpl
 	AddonKindManifest = "manifest" // manifest.yaml.tmpl
 	AddonKindChart    = "chart"    // chart.tgz + values.yaml.tmpl, installed by k3s's helm-controller
 	AddonKindDaemon   = "daemon"   // host side only
 )
 
-// alwaysDisabled are packaged k3s components no addon turns on yet.
-var alwaysDisabled = []string{"traefik"}
-
 // Addon is one catalog entry (addon.yaml).
 type Addon struct {
-	Name        string            `yaml:"name"`
-	Description string            `yaml:"description"`
-	Maintainer  string            `yaml:"maintainer"`
-	Kind        string            `yaml:"kind"`
-	K3s         string            `yaml:"k3s,omitempty"`       // kind k3s: the component's name in k3s's --disable
-	Default     bool              `yaml:"default,omitempty"`   // enabled unless the user disables it
-	Version     string            `yaml:"version,omitempty"`   // shown by `addons list`; k3s addons show the k3s version
-	Namespace   string            `yaml:"namespace,omitempty"` // kind chart: target namespace
-	Aliases     []string          `yaml:"aliases,omitempty"`
-	Images      []string          `yaml:"images,omitempty"` // pinned by digest, multi-arch with linux/arm64
-	Requires    []string          `yaml:"requires,omitempty"`
-	Options     map[string]string `yaml:"options,omitempty"` // name -> default, for --set
-	Confirm     string            `yaml:"confirm,omitempty"` // asked before disabling
-	Wait        []AddonWait       `yaml:"wait,omitempty"`
+	Name        string                 `yaml:"name"`
+	Description string                 `yaml:"description"`
+	Maintainer  string                 `yaml:"maintainer"`
+	Kind        string                 `yaml:"kind"`
+	K3s         string                 `yaml:"k3s,omitempty"`       // kind k3s: the component's name in k3s's --disable
+	Default     bool                   `yaml:"default,omitempty"`   // enabled unless the user disables it
+	Version     string                 `yaml:"version,omitempty"`   // shown by `addons list`; k3s addons show the k3s version
+	Namespace   string                 `yaml:"namespace,omitempty"` // kind chart: target namespace
+	Aliases     []string               `yaml:"aliases,omitempty"`
+	Images      []string               `yaml:"images,omitempty"` // pinned by digest, multi-arch with linux/arm64
+	Requires    []string               `yaml:"requires,omitempty"`
+	Options     map[string]AddonOption `yaml:"options,omitempty"` // for --set
+	Confirm     string                 `yaml:"confirm,omitempty"` // asked before disabling
+	Wait        []AddonWait            `yaml:"wait,omitempty"`
+	Note        string                 `yaml:"note,omitempty"` // template printed after enabling
 
-	dir string // catalog directory, for templates and charts
+	dir         string // catalog directory, for templates and charts
+	hasManifest bool   // kind k3s: manifest.yaml.tmpl configures the component
+}
+
+// AddonOption is a --set option with its default.
+type AddonOption struct {
+	Default string `yaml:"default"`
+	Type    string `yaml:"type,omitempty"` // port, bool or string (default)
+}
+
+// Option types.
+const (
+	OptionPort   = "port"
+	OptionBool   = "bool"
+	OptionString = "string"
+)
+
+// RenderNote renders the addon's note with its options. The template has
+// url: {{url "http" .Options.http "app"}} is http://app.localhost:<port>,
+// leaving out the scheme's default port.
+func (a Addon) RenderNote(cfg VMConfig) (string, error) {
+	if a.Note == "" {
+		return "", nil
+	}
+	funcs := template.FuncMap{"url": func(scheme, port string, host ...string) string {
+		h := "localhost"
+		if len(host) > 0 {
+			h = host[0] + ".localhost"
+		}
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			return scheme + "://" + h
+		}
+		return scheme + "://" + h + ":" + port
+	}}
+	tmpl, err := template.New(a.Name).Funcs(funcs).Option("missingkey=error").Parse(a.Note)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, struct{ Options map[string]string }{addonOptions(cfg, a)}); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(buf.String()), nil
+}
+
+// Ports returns the addon's options of type port, by name.
+func (a Addon) Ports(cfg VMConfig) map[string]int {
+	ports := map[string]int{}
+	for k, v := range addonOptions(cfg, a) {
+		if a.Options[k].Type == OptionPort {
+			ports[k], _ = strconv.Atoi(v)
+		}
+	}
+	return ports
 }
 
 // AddonWait is an object whose readiness shows the addon is up, and whose
@@ -108,6 +160,10 @@ func loadCatalog(fsys fs.FS) ([]Addon, error) {
 			return nil, fmt.Errorf("addon %s: name is %q", e.Name(), a.Name)
 		}
 		a.dir = e.Name()
+		if a.Kind == AddonKindK3s {
+			_, err := fs.Stat(fsys, path.Join(e.Name(), "manifest.yaml.tmpl"))
+			a.hasManifest = err == nil
+		}
 		addons = append(addons, a)
 	}
 	sort.Slice(addons, func(i, j int) bool { return addons[i].Name < addons[j].Name })
@@ -148,10 +204,9 @@ func AddonsSupported(cfg VMConfig) bool {
 // SetAddon enables or disables a (and, when enabling, what it requires) in
 // cfg with the given --set options, and returns the addons it changed.
 func SetAddon(cfg *VMConfig, a Addon, enable bool, opts map[string]string) ([]string, error) {
-	for k := range opts {
-		if _, ok := a.Options[k]; !ok {
-			return nil, fmt.Errorf("addon %s has no option %q", a.Name, k)
-		}
+	opts, err := checkOptions(*cfg, a, opts)
+	if err != nil {
+		return nil, err
 	}
 	if !enable {
 		for _, other := range catalog {
@@ -197,11 +252,62 @@ func SetAddon(cfg *VMConfig, a Addon, enable bool, opts map[string]string) ([]st
 	return changed, set(a, opts)
 }
 
+// checkOptions validates --set options against their types, normalizing
+// bools, and checks that the addon's ports stay distinct.
+func checkOptions(cfg VMConfig, a Addon, opts map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for k, v := range opts {
+		o, ok := a.Options[k]
+		if !ok {
+			return nil, fmt.Errorf("addon %s has no option %q", a.Name, k)
+		}
+		switch o.Type {
+		case OptionPort:
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 65535 {
+				return nil, fmt.Errorf("addon %s: %s=%q isn't a port (1-65535)", a.Name, k, v)
+			}
+			v = strconv.Itoa(n)
+		case OptionBool:
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("addon %s: %s=%q isn't true or false", a.Name, k, v)
+			}
+			v = strconv.FormatBool(b)
+		}
+		out[k] = v
+	}
+	merged := addonOptions(cfg, a)
+	for k, v := range out {
+		merged[k] = v
+	}
+	seen := map[string]string{}
+	for _, k := range sortedKeys(merged) {
+		if a.Options[k].Type != OptionPort {
+			continue
+		}
+		if other, ok := seen[merged[k]]; ok {
+			return nil, fmt.Errorf("addon %s: %s and %s are both port %s", a.Name, other, k, merged[k])
+		}
+		seen[merged[k]] = k
+	}
+	return out, nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // addonOptions merges an addon's defaults with the saved options.
 func addonOptions(cfg VMConfig, a Addon) map[string]string {
 	opts := map[string]string{}
-	for k, v := range a.Options {
-		opts[k] = v
+	for k, o := range a.Options {
+		opts[k] = o.Default
 	}
 	for k, v := range cfg.ClusterAddons[a.Name].Options {
 		opts[k] = v
@@ -218,14 +324,19 @@ type renderedAddons struct {
 // renderAddons renders cfg's enabled addons from the catalog in fsys.
 func renderAddons(fsys fs.FS, addons []Addon, cfg VMConfig) (renderedAddons, error) {
 	out := renderedAddons{manifests: map[string][]byte{}}
-	disable := append([]string(nil), alwaysDisabled...)
+	disable := []string{}
 	for _, a := range addons {
 		enabled := AddonEnabled(cfg, a)
 		switch a.Kind {
 		case AddonKindK3s:
 			if !enabled {
 				disable = append(disable, a.K3s)
+				continue
 			}
+			if !a.hasManifest {
+				continue
+			}
+			fallthrough
 		case AddonKindManifest, AddonKindChart:
 			if !enabled {
 				continue
@@ -246,12 +357,13 @@ func renderAddons(fsys fs.FS, addons []Addon, cfg VMConfig) (renderedAddons, err
 	return out, nil
 }
 
-// renderAddonManifest renders a manifest addon's template, or a chart
-// addon's HelmChart resource with the chart embedded.
+// renderAddonManifest renders a manifest addon's template (or a k3s
+// addon's configuration), or a chart addon's HelmChart resource with the
+// chart embedded.
 func renderAddonManifest(fsys fs.FS, a Addon, opts map[string]string) ([]byte, error) {
 	data := struct{ Options map[string]string }{opts}
 	switch a.Kind {
-	case AddonKindManifest:
+	case AddonKindManifest, AddonKindK3s:
 		return renderTemplate(fsys, path.Join(a.dir, "manifest.yaml.tmpl"), data)
 	case AddonKindChart:
 		chart, err := fs.ReadFile(fsys, path.Join(a.dir, "chart.tgz"))
