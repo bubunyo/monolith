@@ -78,7 +78,8 @@ func servesHost(port int, host, want string) bool {
 		return false
 	}
 	req.Host = host
-	c := http.Client{Timeout: 3 * time.Second}
+	// A fresh connection each time: a kept-alive one outlives the forward.
+	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := c.Do(req)
 	if err != nil {
 		return false
