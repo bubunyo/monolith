@@ -148,9 +148,9 @@ func RunDaemon(name string, restore bool, consoleLogPath string) error {
 	vmCfg.SetPlatformVirtualMachineConfiguration(platform)
 
 	// Storage.
-	diskAttachment, err := vz.NewDiskImageStorageDeviceAttachment(spec.DiskPath, spec.DiskReadOnly)
+	diskAttachment, err := diskImageAttachment(spec.DiskPath, spec.DiskReadOnly)
 	if err != nil {
-		return errors.Wrap(err, "vz.NewDiskImageStorageDeviceAttachment")
+		return errors.Wrap(err, "disk attachment")
 	}
 	storageConfig, err := vz.NewVirtioBlockDeviceConfiguration(diskAttachment)
 	if err != nil {
@@ -158,7 +158,7 @@ func RunDaemon(name string, restore bool, consoleLogPath string) error {
 	}
 	storageDevices := []vz.StorageDeviceConfiguration{storageConfig}
 	if spec.DataDiskPath != "" {
-		dataAttachment, err := vz.NewDiskImageStorageDeviceAttachment(spec.DataDiskPath, false)
+		dataAttachment, err := diskImageAttachment(spec.DataDiskPath, false)
 		if err != nil {
 			return errors.Wrap(err, "data disk attachment")
 		}
@@ -921,4 +921,12 @@ func loadMachineIdentifier(name string) (*vz.GenericMachineIdentifier, error) {
 		return nil, err
 	}
 	return id, nil
+}
+
+// diskImageAttachment attaches a disk image with host caching and fsync,
+// as Lima does: with the default (automatic) caching mode Linux guests read
+// corrupt data now and then (https://github.com/utmapp/UTM/issues/4840),
+// which showed up as kernel panics on zeroed module code.
+func diskImageAttachment(path string, readOnly bool) (*vz.DiskImageStorageDeviceAttachment, error) {
+	return vz.NewDiskImageStorageDeviceAttachmentWithCacheAndSync(path, readOnly, vz.DiskImageCachingModeCached, vz.DiskImageSynchronizationModeFsync)
 }
