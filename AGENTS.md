@@ -526,6 +526,7 @@ Each VM gets a MAC address (saved as `mac` in `config.json`) and a generic machi
 
 ## Gotchas
 
+- **Disks are attached with `DiskImageCachingModeCached` + `DiskImageSynchronizationModeFsync`** (`diskImageAttachment` in `vm/vmd.go`), as Lima does. With Virtualization.framework's default (automatic caching) Linux guests now and then read corrupt data from virtio disks ([UTM#4840](https://github.com/utmapp/UTM/issues/4840)). Here that showed as guest kernel panics on zeroed module code (`Oops - Undefined instruction`, `Code: 00000000`, in whatever module had just been read from the modloop: bridge, xt_nat, overlay), which reboot the guest without the daemon noticing. A repro of 10 cold cluster boots × 5 min of pod/service churn gave 4 panics with the default and 0 with Cached + Fsync; writes were as fast and cold reads 2–5× faster. vz only passes the modes through to Apple.
 - Container VMs need monolith-init embedded: `make build` (or `make init`) cross-compiles it into `vm/guestinit/files/`. A bare `go build` produces a monolith whose `container run` fails with "built without monolith-init".
 - First kata VM downloads ~65 MB from `ghcr.io`; first alpine VM downloads ~60 MB ISO + ~4 MB minirootfs from `dl-cdn.alpinelinux.org`. Later runs use the cache.
 - `vm list` treats a directory as a VM if it has `config.json` or `disk.img` (`vm.Exists`); kata VMs have no `disk.img`.
