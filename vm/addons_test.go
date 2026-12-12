@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -27,6 +28,10 @@ func TestAddonCatalog(t *testing.T) {
 			seen[n] = true
 		}
 		require.NotEmpty(t, a.Description, a.Name)
+		require.LessOrEqual(t, a.MinLayout, GuestLayout, "addon %s: new clusters must be able to run it", a.Name)
+		if a.hasManifest || a.Kind == AddonKindManifest || a.Kind == AddonKindChart {
+			require.GreaterOrEqual(t, a.MinLayout, GuestLayoutAddonManifests, "addon %s has manifests", a.Name)
+		}
 		require.NotEmpty(t, a.Maintainer, a.Name)
 		switch a.Kind {
 		case AddonKindK3s:
@@ -40,19 +45,27 @@ func TestAddonCatalog(t *testing.T) {
 			data, err := renderAddonManifest(sub, a, addonOptions(VMConfig{}, a))
 			require.NoError(t, err, a.Name)
 			requireYAML(t, data)
+			for _, m := range regexp.MustCompile(`(?m)^\s*image:\s*(\S+)`).FindAllStringSubmatch(string(data), -1) {
+				require.Contains(t, a.Images, m[1], "addon %s: the manifest's images are listed (and pinned) in addon.yaml", a.Name)
+			}
 		case AddonKindDaemon:
 		default:
 			t.Fatalf("addon %s: unknown kind %q", a.Name, a.Kind)
 		}
 		defaults := map[string]string{}
 		for k, o := range a.Options {
-			require.Contains(t, []string{"", OptionPort, OptionBool, OptionString}, o.Type, "addon %s option %s", a.Name, k)
+			require.Contains(t, []string{"", OptionPort, OptionBool, OptionString, OptionHosts, OptionSize}, o.Type, "addon %s option %s", a.Name, k)
 			defaults[k] = o.Default
 		}
 		_, err := checkOptions(VMConfig{}, a, defaults)
 		require.NoError(t, err, "addon %s: defaults must be valid", a.Name)
 		_, err = a.RenderNote(VMConfig{})
 		require.NoError(t, err, "addon %s: note", a.Name)
+		if a.hasMirrors {
+			mirrors := map[string]any{}
+			require.NoError(t, addMirrors(sub, a, addonOptions(VMConfig{}, a), mirrors), a.Name)
+			require.NotEmpty(t, mirrors, a.Name)
+		}
 		for _, img := range a.Images {
 			require.Contains(t, img, "@sha256:", "addon %s: image %s must be pinned by digest", a.Name, img)
 		}
@@ -286,4 +299,78 @@ func TestTraefikAddon(t *testing.T) {
 	note, err := a.RenderNote(cfg)
 	require.NoError(t, err)
 	require.Equal(t, "Traefik serves http://localhost:8088 and https://localhost (self-signed certificate). An Ingress with host app.localhost answers on http://app.localhost:8088.", note)
+}
+
+func TestRegistryAddon(t *testing.T) {
+	sub, err := fs.Sub(embeddings, addonsRoot)
+	require.NoError(t, err)
+	r, err := renderAddons(sub, catalog, VMConfig{})
+	require.NoError(t, err)
+	require.Nil(t, r.registries, "no mirrors while no addon has them")
+	require.NotContains(t, string(r.k3sConfig), "private-registry")
+
+	cfg := VMConfig{}
+	a, err := LookupAddon("registry")
+	require.NoError(t, err)
+	localPath, _ := LookupAddon("local-path")
+	_, err = SetAddon(&cfg, localPath, false, nil)
+	require.NoError(t, err)
+	changed, err := SetAddon(&cfg, a, true, map[string]string{"port": "5001", "aliases": "Registry.Local, reg.test:5000,"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"local-path", "registry"}, changed, "it requires local-path")
+	require.Equal(t, "registry.local,reg.test:5000", cfg.ClusterAddons["registry"].Options["aliases"], "normalized")
+
+	r, err = renderAddons(sub, catalog, cfg)
+	require.NoError(t, err)
+	var reg struct {
+		Mirrors map[string]struct {
+			Endpoint []string `yaml:"endpoint"`
+		} `yaml:"mirrors"`
+	}
+	require.NoError(t, yaml.Unmarshal(r.registries, &reg))
+	want := []string{"http://10.43.0.50:5001"}
+	require.Len(t, reg.Mirrors, 3)
+	for _, name := range []string{"localhost:5001", "registry.local", "reg.test:5000"} {
+		require.Equal(t, want, reg.Mirrors[name].Endpoint, name)
+	}
+	require.Contains(t, string(r.k3sConfig), "private-registry: /opt/monolith/addons/registries.yaml")
+	require.Contains(t, string(r.manifests["registry.yaml"]), "clusterIP: 10.43.0.50")
+	require.Contains(t, string(r.manifests["registry.yaml"]), "port: 5001")
+
+	// Another alias changes registries.yaml, and so k3s.yaml (k3s restarts).
+	before := string(r.k3sConfig)
+	_, err = SetAddon(&cfg, a, true, map[string]string{"aliases": "registry.local"})
+	require.NoError(t, err)
+	r, err = renderAddons(sub, catalog, cfg)
+	require.NoError(t, err)
+	require.NotEqual(t, before, string(r.k3sConfig))
+
+	_, err = SetAddon(&cfg, a, true, map[string]string{"aliases": "bad host"})
+	require.ErrorContains(t, err, "isn't a host name")
+	_, err = SetAddon(&cfg, a, true, map[string]string{"size": "10GB"})
+	require.ErrorContains(t, err, "isn't a size")
+
+	note, err := a.RenderNote(cfg)
+	require.NoError(t, err)
+	require.Contains(t, note, "localhost:5001/NAME:TAG")
+	require.Contains(t, note, "or under registry.local")
+}
+
+func TestWriteAddonsShareRegistries(t *testing.T) {
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "registries.yaml")
+	require.NoError(t, writeAddonsShare(dir, renderedAddons{k3sConfig: []byte("a\n"), registries: []byte("mirrors: {}\n")}))
+	require.FileExists(t, reg)
+	require.NoError(t, writeAddonsShare(dir, renderedAddons{k3sConfig: []byte("b\n")}))
+	require.NoFileExists(t, reg, "removed with the last mirror")
+}
+
+func TestAddMirrorsConflict(t *testing.T) {
+	fsys := fstest.MapFS{
+		"a/registries.yaml.tmpl": {Data: []byte("mirrors:\n  \"x\": {endpoint: [\"http://1\"]}\n")},
+		"b/registries.yaml.tmpl": {Data: []byte("mirrors:\n  \"x\": {endpoint: [\"http://2\"]}\n")},
+	}
+	mirrors := map[string]any{}
+	require.NoError(t, addMirrors(fsys, Addon{Name: "a", dir: "a"}, nil, mirrors))
+	require.ErrorContains(t, addMirrors(fsys, Addon{Name: "b", dir: "b"}, nil, mirrors), "set by another addon")
 }

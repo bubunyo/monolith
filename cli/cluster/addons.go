@@ -174,6 +174,11 @@ func setAddon(name string, enable bool, opts map[string]string) error {
 	if !vm.AddonsSupported(cfg) {
 		return fmt.Errorf("cluster %q was created before addon support; recreate it ('monolith cluster rm --name %s', then start) to use addons", flagName, flagName)
 	}
+	if enable {
+		if err := checkAddonLayout(cfg, a); err != nil {
+			return err
+		}
+	}
 	state := vm.StatusStopped
 	if st, err := vm.ReadState(flagName); err == nil {
 		state = st.State
@@ -380,11 +385,25 @@ func enableAddons(cfg *vm.VMConfig, names []string) error {
 		if err != nil {
 			return err
 		}
+		// A new cluster's disk gets the current layout.
+		if vm.Exists(flagName) {
+			if err := checkAddonLayout(*cfg, a); err != nil {
+				return err
+			}
+		}
 		if _, err := vm.SetAddon(cfg, a, true, nil); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkAddonLayout refuses an addon the cluster's disk is too old for.
+func checkAddonLayout(cfg vm.VMConfig, a vm.Addon) error {
+	if vm.AddonSupported(cfg, a) {
+		return nil
+	}
+	return fmt.Errorf("cluster %q was created before %s could run in it; recreate it ('monolith cluster rm --name %s', then start) to use %s", flagName, a.Name, flagName, a.Name)
 }
 
 func init() {

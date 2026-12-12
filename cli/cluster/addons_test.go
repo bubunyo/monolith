@@ -89,3 +89,15 @@ func TestSetAddonTraefikOptions(t *testing.T) {
 	require.ErrorContains(t, setAddon("traefik", true, map[string]string{"https": "9000"}), "both port 9000")
 	require.ErrorContains(t, setAddon("traefik", true, map[string]string{"dashboard": "yes please"}), "isn't true or false")
 }
+
+func TestSetAddonNeedsItsLayout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeAddonCluster(t, "c", vm.GuestLayoutAddons)
+	require.ErrorContains(t, setAddon("registry", true, nil), "recreate it")
+	require.ErrorContains(t, setAddon("traefik", true, nil), "recreate it")
+	require.NoError(t, setAddon("metrics-server", false, nil), "addons without manifests still work")
+	require.NoError(t, setAddon("traefik", false, nil), "disabling is always allowed")
+
+	cfg, _ := vm.ReadConfig("c")
+	require.ErrorContains(t, enableAddons(&cfg, []string{"registry"}), "recreate it")
+}

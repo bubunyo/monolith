@@ -1,0 +1,7 @@
+mirrors:
+  "localhost:{{.Options.port}}":
+    endpoint: ["http://10.43.0.50:{{.Options.port}}"]
+{{- range list .Options.aliases}}
+  "{{.}}":
+    endpoint: ["http://10.43.0.50:{{$.Options.port}}"]
+{{- end}}
